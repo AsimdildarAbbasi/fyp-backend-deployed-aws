@@ -485,6 +485,9 @@ namespace OBManagementAPI.Migrations
                     b.Property<int>("FloorId")
                         .HasColumnType("int");
 
+                    b.Property<int?>("LeaveRequestId")
+                        .HasColumnType("int");
+
                     b.Property<int>("OfficeBoyAccountId")
                         .HasColumnType("int");
 
@@ -499,6 +502,8 @@ namespace OBManagementAPI.Migrations
                         .HasName("PK__OfficeBo__3214EC072AB34896");
 
                     b.HasIndex("FloorId");
+
+                    b.HasIndex("LeaveRequestId");
 
                     b.HasIndex("OfficeBoyAccountId");
 
@@ -833,6 +838,12 @@ namespace OBManagementAPI.Migrations
                         .IsRequired()
                         .HasConstraintName("FK__OfficeBoy__Floor__5535A963");
 
+                    b.HasOne("OBManagementAPI.Models.LeaveRequest", "LeaveRequest")
+                        .WithMany()
+                        .HasForeignKey("LeaveRequestId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .HasConstraintName("FK_OfficeBoyAssignedFloor_LeaveRequest");
+
                     b.HasOne("OBManagementAPI.Models.Account", "OfficeBoyAccount")
                         .WithMany("OfficeBoyAssignedFloors")
                         .HasForeignKey("OfficeBoyAccountId")
@@ -846,6 +857,8 @@ namespace OBManagementAPI.Migrations
                         .HasConstraintName("FK__OfficeBoy__Offic__5629CD9C");
 
                     b.Navigation("Floor");
+
+                    b.Navigation("LeaveRequest");
 
                     b.Navigation("Office");
 

@@ -6,6 +6,7 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddDbContext<ObmanagementContext>(options =>
     options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection")));
 builder.Services.AddHostedService<OBManagementAPI.Services.LeaveReversionService>();
+builder.Services.AddScoped<OBManagementAPI.Services.LeaveReversionProcessor>();
 builder.Services.AddScoped<OBManagementAPI.Services.NotificationService>();
 
 builder.Services.AddControllers()

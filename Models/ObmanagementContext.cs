@@ -159,6 +159,13 @@ public partial class ObmanagementContext : DbContext
                 .HasForeignKey(d => d.OfficeId)
                 .OnDelete(DeleteBehavior.ClientSetNull)
                 .HasConstraintName("FK__OfficeBoy__Offic__5629CD9C");
+
+            // Deleting a leave row (for example cleanup of test data) also removes
+            // the temporary substitute rows that were created for it.
+            entity.HasOne(d => d.LeaveRequest).WithMany()
+                .HasForeignKey(d => d.LeaveRequestId)
+                .OnDelete(DeleteBehavior.Cascade)
+                .HasConstraintName("FK_OfficeBoyAssignedFloor_LeaveRequest");
         });
 
         modelBuilder.Entity<Task>(entity =>
