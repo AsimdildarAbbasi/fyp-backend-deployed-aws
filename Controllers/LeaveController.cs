@@ -13,10 +13,12 @@ namespace OBManagementAPI.Controllers
         private const string Rejected = "Rejected";
 
         private readonly ObmanagementContext _context;
+        private readonly Services.LeaveReversionProcessor _reversion;
 
-        public LeaveRequestController(ObmanagementContext context)
+        public LeaveRequestController(ObmanagementContext context, Services.LeaveReversionProcessor reversion)
         {
             _context = context;
+            _reversion = reversion;
         }
 
         // GET api/leaverequest/policy
@@ -179,7 +181,8 @@ namespace OBManagementAPI.Controllers
                         ? l.SubstituteOfficeBoyAccount.ProfileImageUrl
                         : null,
                     requestedAt = l.RequestedAt,
-                    decidedAt = l.DecidedAt
+                    decidedAt = l.DecidedAt,
+                    returnedAt = l.ReturnedAt
                 })
                 .ToListAsync();
 
@@ -240,6 +243,7 @@ namespace OBManagementAPI.Controllers
 
             var onLeaveIds = await _context.LeaveRequests
                 .Where(l => l.Status == Approved
+                    && l.ReturnedAt == null
                     && l.StartDate.Date <= today
                     && l.EndDate.Date >= today)
                 .Select(l => l.OfficeBoyAccountId)
@@ -354,12 +358,12 @@ namespace OBManagementAPI.Controllers
             if (limitError != null)
                 return BadRequest(new { message = limitError });
 
-            var originalAssignment = await _context.OfficeBoyAssignedFloors
-                .FirstOrDefaultAsync(a =>
-                    a.OfficeBoyAccountId == leave.OfficeBoyAccountId &&
-                    a.Status == "Active");
+            var originalAssignments = await _context.OfficeBoyAssignedFloors
+                .Where(a => a.OfficeBoyAccountId == leave.OfficeBoyAccountId && a.Status == "Active")
+                .OrderBy(a => a.Id)
+                .ToListAsync();
 
-            if (originalAssignment != null)
+            if (originalAssignments.Count > 0)
             {
                 if (!request.SubstituteOfficeBoyAccountId.HasValue)
                     return BadRequest(new { message = "A substitute office boy is required for this assigned office boy" });
@@ -374,25 +378,38 @@ namespace OBManagementAPI.Controllers
                     return BadRequest(new { message = "Substitute office boy not found" });
             }
 
-            var transaction = originalAssignment != null
+            var transaction = originalAssignments.Count > 0
                 ? await _context.Database.BeginTransactionAsync()
                 : null;
 
             try
             {
-                if (originalAssignment != null)
+                if (originalAssignments.Count > 0)
                 {
-                    originalAssignment.Status = "OnLeave";
+                    var substituteAccountId = request.SubstituteOfficeBoyAccountId!.Value;
+                    var createdSubstitutes = new List<OfficeBoyAssignedFloor>();
 
-                    var substituteAssignment = new OfficeBoyAssignedFloor
+                    // Every floor the office boy currently covers is released, and the
+                    // substitute gets one Active row per floor. Substitutes are linked
+                    // to this leave so both the return endpoint and the background
+                    // repair know exactly which rows to remove.
+                    foreach (var original in originalAssignments)
                     {
-                        FloorId = originalAssignment.FloorId,
-                        OfficeId = originalAssignment.OfficeId,
-                        OfficeBoyAccountId = request.SubstituteOfficeBoyAccountId!.Value,
-                        Status = "Active"
-                    };
+                        original.Status = "OnLeave";
 
-                    _context.OfficeBoyAssignedFloors.Add(substituteAssignment);
+                        var substituteAssignment = new OfficeBoyAssignedFloor
+                        {
+                            FloorId = original.FloorId,
+                            OfficeId = original.OfficeId,
+                            OfficeBoyAccountId = substituteAccountId,
+                            Status = "Active",
+                            LeaveRequestId = leave.Id
+                        };
+
+                        _context.OfficeBoyAssignedFloors.Add(substituteAssignment);
+                        createdSubstitutes.Add(substituteAssignment);
+                    }
+
                     await _context.SaveChangesAsync();
 
                     // Move the office boy's open tasks to the substitute until he returns.
@@ -404,13 +421,14 @@ namespace OBManagementAPI.Controllers
                     foreach (var task in openTasks)
                     {
                         task.OriginalOfficeBoyAccountId = leave.OfficeBoyAccountId;
-                        task.OfficeBoyAccountId = request.SubstituteOfficeBoyAccountId.Value;
+                        task.OfficeBoyAccountId = substituteAccountId;
                         task.UpdatedAt = DateTime.Now;
                     }
 
-                    leave.SubstituteOfficeBoyAccountId = request.SubstituteOfficeBoyAccountId.Value;
-                    leave.OriginalAssignmentId = originalAssignment.Id;
-                    leave.SubstituteAssignmentId = substituteAssignment.Id;
+                    leave.SubstituteOfficeBoyAccountId = substituteAccountId;
+                    // Legacy single-assignment columns keep the first floor pair.
+                    leave.OriginalAssignmentId = originalAssignments[0].Id;
+                    leave.SubstituteAssignmentId = createdSubstitutes[0].Id;
                 }
 
                 leave.StartDate = approvedStart;
@@ -444,7 +462,92 @@ namespace OBManagementAPI.Controllers
                 leaveId = leave.Id,
                 status = leave.Status,
                 approvedStartDate = leave.StartDate,
-                approvedEndDate = leave.EndDate
+                approvedEndDate = leave.EndDate,
+                substitutedFloors = originalAssignments.Count
+            });
+        }
+
+        // GET api/leaverequest/approved
+        // PURPOSE: Approved leaves that have not been closed yet, so the supervisor
+        // can see who is currently off duty and mark an early return.
+        [HttpGet("approved")]
+        public async Task<IActionResult> GetApproved()
+        {
+            var today = DateTime.Today;
+
+            var leaves = await _context.LeaveRequests
+                .Where(l => l.Status == Approved && l.ReturnedAt == null)
+                .OrderBy(l => l.StartDate)
+                .Select(l => new
+                {
+                    leaveId = l.Id,
+                    officeBoyId = l.OfficeBoyAccountId,
+                    officeBoyName = l.OfficeBoyAccount != null ? l.OfficeBoyAccount.Name : null,
+                    officeBoyImageUrl = l.OfficeBoyAccount != null ? l.OfficeBoyAccount.ProfileImageUrl : null,
+                    substituteOfficeBoyId = l.SubstituteOfficeBoyAccountId,
+                    substituteOfficeBoyName = l.SubstituteOfficeBoyAccount != null ? l.SubstituteOfficeBoyAccount.Name : null,
+                    substituteOfficeBoyImageUrl = l.SubstituteOfficeBoyAccount != null ? l.SubstituteOfficeBoyAccount.ProfileImageUrl : null,
+                    startDate = l.StartDate,
+                    endDate = l.EndDate,
+                    isOnLeaveNow = l.StartDate.Date <= today && l.EndDate.Date >= today,
+                    supervisorRemarks = l.SupervisorRemarks,
+                    requestedAt = l.RequestedAt,
+                    decidedAt = l.DecidedAt,
+                    coveredFloors = _context.OfficeBoyAssignedFloors
+                        .Where(a => a.LeaveRequestId == l.Id && a.Floor != null)
+                        .Select(a => a.Floor.Number)
+                        .Distinct()
+                        .ToList()
+                })
+                .ToListAsync();
+
+            return Ok(leaves);
+        }
+
+        // POST api/leaverequest/{id}/return
+        // PURPOSE: End an approved leave early (the office boy came back). Restores
+        // all of his floors immediately instead of waiting for the end date.
+        [HttpPost("{id}/return")]
+        public async Task<IActionResult> Return(int id, [FromBody] ReturnLeaveRequest? request)
+        {
+            var leave = await _context.LeaveRequests
+                .FirstOrDefaultAsync(l => l.Id == id);
+
+            if (leave == null)
+                return NotFound(new { message = "Leave request not found" });
+
+            if (leave.Status != Approved)
+                return BadRequest(new { message = "Only an approved leave can be returned" });
+
+            if (leave.ReturnedAt != null)
+                return Ok(new { message = "This office boy has already returned", leaveId = leave.Id, returnedAt = leave.ReturnedAt });
+
+            if (request?.SupervisorAccountId is int supervisorAccountId)
+            {
+                var supervisorExists = await _context.Accounts
+                    .AnyAsync(a => a.Id == supervisorAccountId && a.Role == 3);
+
+                if (!supervisorExists)
+                    return BadRequest(new { message = "Supervisor not found" });
+
+                leave.SupervisorAccountId = supervisorAccountId;
+            }
+
+            if (DateTime.Today < leave.StartDate.Date)
+                return BadRequest(new { message = "This leave has not started yet" });
+
+            var result = await _reversion.RevertLeaveAsync(leave);
+
+            await _context.SaveChangesAsync();
+
+            return Ok(new
+            {
+                message = "Office boy returned to his floor",
+                leaveId = leave.Id,
+                returnedAt = leave.ReturnedAt,
+                floorsRestored = result.FloorsRestored,
+                substitutesRemoved = result.SubstitutesRemoved,
+                tasksReturned = result.TasksReturned
             });
         }
 
@@ -543,5 +646,10 @@ namespace OBManagementAPI.Controllers
         public int SupervisorAccountId { get; set; }
         public int YearlyLimit { get; set; }
         public int MonthlyLimit { get; set; }
+    }
+
+    public class ReturnLeaveRequest
+    {
+        public int? SupervisorAccountId { get; set; }
     }
 }

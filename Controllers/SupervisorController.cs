@@ -284,6 +284,7 @@ namespace OBManagementAPI.Controllers
                 .AnyAsync(l => (l.OfficeBoyAccountId == request.OfficeBoyAId
                         || l.OfficeBoyAccountId == request.OfficeBoyBId)
                     && l.Status == "Approved"
+                    && l.ReturnedAt == null
                     && l.StartDate.Date <= DateTime.Today
                     && l.EndDate.Date >= DateTime.Today);
 

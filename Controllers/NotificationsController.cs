@@ -25,7 +25,7 @@ namespace OBManagementAPI.Controllers
             if (unreadOnly)
                 query = query.Where(n => !n.IsRead);
 
-            var notifications = await query
+            var raw = await query
                 .OrderByDescending(n => n.Id)
                 .Select(n => new
                 {
@@ -36,6 +36,9 @@ namespace OBManagementAPI.Controllers
                     taskId = n.TaskId,
                     taskDescription = n.Task != null ? n.Task.Description : null,
                     taskStatus = n.Task != null ? n.Task.Status : null,
+                    taskTripId = n.Task != null ? n.Task.TripId : null,
+                    taskIsOutsideCampus = n.Task != null && n.Task.IsOutsideCampus,
+                    taskIsGeofence = n.Task != null && n.Task.GeofenceTaskDetail != null,
                     officeBoyId = n.OfficeBoyAccountId,
                     officeBoyName = n.OfficeBoyAccount != null ? n.OfficeBoyAccount.Name : null,
                     officeBoyImageUrl = n.OfficeBoyAccount != null ? n.OfficeBoyAccount.ProfileImageUrl : null,
@@ -49,6 +52,91 @@ namespace OBManagementAPI.Controllers
                     createdAt = n.CreatedAt
                 })
                 .ToListAsync();
+
+            var tripIds = raw
+                .Where(n => n.taskTripId.HasValue)
+                .Select(n => n.taskTripId!.Value)
+                .Distinct()
+                .ToList();
+
+            var openTripIds = await _context.Tasks
+                .Where(t => t.TripId != null &&
+                            tripIds.Contains(t.TripId.Value) &&
+                            (t.Status == "Pending" || t.Status == "In Progress"))
+                .Select(t => t.TripId!.Value)
+                .Distinct()
+                .ToListAsync();
+
+            var tripCounts = await _context.Tasks
+                .Where(t => t.TripId != null &&
+                            tripIds.Contains(t.TripId.Value) &&
+                            t.Status != "Completed")
+                .GroupBy(t => t.TripId!.Value)
+                .Select(g => new { TripId = g.Key, Count = g.Count() })
+                .ToDictionaryAsync(g => g.TripId, g => g.Count);
+
+            var facultyFloorIds = await _context.FacultyMemberOffices
+                .Where(f => f.FacultyAccountId == accountId && f.Office != null)
+                .Select(f => f.Office.BuildingFloorId)
+                .Distinct()
+                .ToListAsync();
+
+            var officeBoyIds = raw
+                .Where(n => n.officeBoyId.HasValue)
+                .Select(n => n.officeBoyId!.Value)
+                .Distinct()
+                .ToList();
+
+            var officeBoyFloors = await _context.OfficeBoyAssignedFloors
+                .Where(a => officeBoyIds.Contains(a.OfficeBoyAccountId) && a.Status == "Active")
+                .Select(a => new { a.OfficeBoyAccountId, a.FloorId })
+                .ToListAsync();
+
+            var notifications = raw.Select(n =>
+            {
+                bool sameFloor = n.officeBoyId.HasValue && officeBoyFloors
+                    .Any(a => a.OfficeBoyAccountId == n.officeBoyId.Value &&
+                              facultyFloorIds.Contains(a.FloorId));
+
+                bool canAddTask =
+                    n.type == "OutsideCampusTask" &&
+                    n.taskIsOutsideCampus &&
+                    !n.taskIsGeofence &&
+                    n.taskStatus != "Completed" &&
+                    n.taskTripId.HasValue &&
+                    openTripIds.Contains(n.taskTripId.Value) &&
+                    sameFloor;
+
+                int tripTaskCount = n.taskTripId.HasValue &&
+                                    tripCounts.TryGetValue(n.taskTripId.Value, out var count)
+                    ? count
+                    : 0;
+
+                return new
+                {
+                    id = n.id,
+                    type = n.type,
+                    title = n.title,
+                    message = n.message,
+                    taskId = n.taskId,
+                    taskDescription = n.taskDescription,
+                    taskStatus = n.taskStatus,
+                    tripId = n.taskTripId,
+                    canAddTask,
+                    tripTaskCount,
+                    officeBoyId = n.officeBoyId,
+                    officeBoyName = n.officeBoyName,
+                    officeBoyImageUrl = n.officeBoyImageUrl,
+                    floorId = n.floorId,
+                    floorNumber = n.floorNumber,
+                    locationId = n.locationId,
+                    locationName = n.locationName,
+                    latitude = n.latitude,
+                    longitude = n.longitude,
+                    isRead = n.isRead,
+                    createdAt = n.createdAt
+                };
+            }).ToList();
 
             return Ok(notifications);
         }
