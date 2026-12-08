@@ -33,6 +33,9 @@ public partial class Task
 
     public bool IsOutsideCampus { get; set; }
 
+    // All tasks created for the same outside trip share this id.
+    public Guid? TripId { get; set; }
+
     public DateTime? UpdatedAt { get; set; }
 
     public int? UpdatedByAccountId { get; set; }

@@ -159,6 +159,7 @@ namespace OBManagementAPI.Controllers
                 ScheduledAt = scheduledTime,
                 IsScheduled = isScheduled,
                 IsOutsideCampus = isOutsideCampus,
+                TripId = isOutsideCampus ? Guid.NewGuid() : null,
                 Status = "Pending"
             };
 
@@ -172,8 +173,134 @@ namespace OBManagementAPI.Controllers
             {
                 message = isScheduled ? "Task scheduled successfully" : "Task created successfully",
                 taskId = task.Id,
+                tripId = task.TripId,
                 scheduledAt = scheduledTime,
                 isOutsideCampus
+            });
+        }
+
+        // POST api/tasks/{taskId}/add-to-trip
+        // PURPOSE: A faculty member on the same floor adds their own task to an
+        // already-running outside trip (Now/Later tasks only). The new task keeps
+        // the same office boy, trip, schedule and (optionally) a nearby location.
+        [HttpPost("{taskId}/add-to-trip")]
+        public async Task<IActionResult> AddToTrip(
+            int taskId,
+            [FromBody] AddToTripRequest request)
+        {
+            var anchor = await _context.Tasks
+                .Include(t => t.Location)
+                .Include(t => t.GeofenceTaskDetail)
+                .FirstOrDefaultAsync(t => t.Id == taskId);
+
+            if (anchor == null)
+                return NotFound(new { message = "Task not found" });
+
+            if (!anchor.IsOutsideCampus)
+                return BadRequest(new { message = "This is not an outside-campus task" });
+
+            if (anchor.GeofenceTaskDetail != null)
+                return BadRequest(new { message = "Tasks can only be added to Now/Later outside trips" });
+
+            if (string.IsNullOrWhiteSpace(request.Description))
+                return BadRequest(new { message = "Description is required" });
+
+            if (request.Description.Trim().Length > 255)
+                return BadRequest(new { message = "Description cannot exceed 255 characters" });
+
+            var faculty = await _context.Accounts
+                .FirstOrDefaultAsync(a => a.Id == request.FacultyAccountId && a.Role == 2);
+
+            if (faculty == null)
+                return BadRequest(new { message = "Faculty not found" });
+
+            bool facultyOnOfficeBoyFloor = await _context.FacultyMemberOffices
+                .AnyAsync(f => f.FacultyAccountId == request.FacultyAccountId &&
+                               f.Office != null &&
+                               _context.OfficeBoyAssignedFloors.Any(a =>
+                                   a.OfficeBoyAccountId == anchor.OfficeBoyAccountId &&
+                                   a.Status == "Active" &&
+                                   a.FloorId == f.Office.BuildingFloorId));
+
+            if (!facultyOnOfficeBoyFloor)
+                return BadRequest(new { message = "Only faculty on the office boy's floor can add to this trip" });
+
+            bool tripOpen = anchor.TripId.HasValue
+                ? await _context.Tasks.AnyAsync(t => t.TripId == anchor.TripId.Value &&
+                      (t.Status == "Pending" || t.Status == "In Progress"))
+                : (anchor.Status == "Pending" || anchor.Status == "In Progress");
+
+            if (!tripOpen)
+                return Conflict(new { message = "This trip is already completed" });
+
+            Guid tripId;
+            if (anchor.TripId.HasValue)
+            {
+                tripId = anchor.TripId.Value;
+            }
+            else
+            {
+                // Legacy outside task: start a trip from it.
+                tripId = Guid.NewGuid();
+                anchor.TripId = tripId;
+                await _context.SaveChangesAsync();
+            }
+
+            int locationId = anchor.LocationId;
+            if (request.LocationId.HasValue && request.LocationId.Value > 0)
+            {
+                var chosenLocation = await _context.Locations
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(l => l.Id == request.LocationId.Value);
+
+                if (chosenLocation == null)
+                    return BadRequest(new { message = "Location not found" });
+
+                if (anchor.Location != null &&
+                    anchor.Location.Latitude.HasValue && anchor.Location.Longitude.HasValue &&
+                    chosenLocation.Latitude.HasValue && chosenLocation.Longitude.HasValue)
+                {
+                    var nearbyRadiusMeters = _configuration.GetValue<int?>("Trip:NearbyRadiusMeters") ?? 2000;
+                    var distanceMeters = NotificationService.HaversineDistanceMeters(
+                        anchor.Location.Latitude.Value,
+                        anchor.Location.Longitude.Value,
+                        chosenLocation.Latitude.Value,
+                        chosenLocation.Longitude.Value);
+
+                    if (distanceMeters > nearbyRadiusMeters)
+                        return BadRequest(new { message = "Selected location is not near the trip location" });
+                }
+
+                locationId = chosenLocation.Id;
+            }
+
+            var addedTask = new OBManagementAPI.Models.Task
+            {
+                FacultyAccountId = request.FacultyAccountId,
+                OfficeBoyAccountId = anchor.OfficeBoyAccountId,
+                LocationId = locationId,
+                Description = request.Description.Trim(),
+                TaskTime = DateTime.Now,
+                IsScheduled = anchor.IsScheduled,
+                ScheduledAt = anchor.ScheduledAt,
+                IsOutsideCampus = true,
+                TripId = tripId,
+                Status = "Pending"
+            };
+
+            _context.Tasks.Add(addedTask);
+            await _context.SaveChangesAsync();
+
+            await _notificationService.NotifyOfficeBoyOfTripTaskAsync(
+                addedTask, faculty.Name);
+
+            return Ok(new
+            {
+                message = "Task added to trip",
+                taskId = addedTask.Id,
+                tripId,
+                locationId,
+                status = addedTask.Status
             });
         }
 
@@ -298,6 +425,10 @@ namespace OBManagementAPI.Controllers
                     scheduledAt = t.ScheduledAt,
                     isScheduled = t.IsScheduled,
                     isOutsideCampus = t.IsOutsideCampus,
+                    tripId = t.TripId,
+                    tripTaskCount = t.TripId == null
+                        ? 0
+                        : _context.Tasks.Count(x => x.TripId == t.TripId && x.Status != "Completed"),
                     updatedAt = t.UpdatedAt,
                     attachments = t.Attachments.Select(a => new
                     {
@@ -334,8 +465,8 @@ namespace OBManagementAPI.Controllers
             if (task.FacultyAccountId != request.FacultyAccountId)
                 return BadRequest(new { message = "Only the faculty member who created this task can edit it" });
 
-            if (task.Status != "Pending")
-                return BadRequest(new { message = "Description can only be edited while the task is pending" });
+            if (task.Status == "Completed")
+                return BadRequest(new { message = "Description can only be edited before the task is completed" });
 
             task.Description = request.Description.Trim();
             task.UpdatedAt = DateTime.Now;
@@ -367,8 +498,8 @@ namespace OBManagementAPI.Controllers
             if (task == null)
                 return NotFound(new { message = "Task not found" });
 
-            if (task.Status != "Pending")
-                return BadRequest(new { message = "Attachments can only be added while the task is pending" });
+            if (task.Status == "Completed")
+                return BadRequest(new { message = "Attachments can only be added before the task is completed" });
 
             if (files == null || files.Count == 0)
                 return BadRequest(new { message = "No files were uploaded" });
@@ -468,8 +599,8 @@ namespace OBManagementAPI.Controllers
             if (attachment == null)
                 return NotFound(new { message = "Attachment not found" });
 
-            if (attachment.Task.Status != "Pending")
-                return BadRequest(new { message = "Attachments can only be removed while the task is pending" });
+            if (attachment.Task.Status == "Completed")
+                return BadRequest(new { message = "Attachments can only be removed before the task is completed" });
 
             var webRoot = _environment.WebRootPath
                 ?? Path.Combine(_environment.ContentRootPath, "wwwroot");
@@ -554,6 +685,11 @@ public async Task<IActionResult> CreateLocation([FromBody] CreateLocationDto dto
                 return BadRequest(new { message = "Only Pending tasks can be started." });
 
             task.Status = "In Progress";
+            if (task.CurrentLocationId == null)
+            {
+                task.CurrentLocationId = task.LocationId;
+                task.LocationUpdatedAt = DateTime.Now;
+            }
             await _context.SaveChangesAsync();
 
             return Ok(new { message = "Task started successfully. Status is now In Progress." });
@@ -610,7 +746,9 @@ public async Task<IActionResult> CreateLocation([FromBody] CreateLocationDto dto
                     officeBoyImageUrl = t.OfficeBoyAccount != null ? t.OfficeBoyAccount.ProfileImageUrl : null,
                     description = t.Description,
                     targetLocation = t.Location != null ? t.Location.Name : null,
-                    currentLocationName = t.CurrentLocation != null ? t.CurrentLocation.Name : "Unknown",
+                    currentLocationName = t.CurrentLocation != null
+                        ? t.CurrentLocation.Name
+                        : (t.Location != null ? t.Location.Name : "Unknown"),
                     currentLatitude = t.CurrentLocation != null ? t.CurrentLocation.Latitude : null,
                     currentLongitude = t.CurrentLocation != null ? t.CurrentLocation.Longitude : null
                 })
@@ -628,6 +766,13 @@ public async Task<IActionResult> CreateLocation([FromBody] CreateLocationDto dto
         public string Description { get; set; } = string.Empty;
         public string TaskMode { get; set; } = string.Empty;
         public DateTime? ScheduledAt { get; set; }
+    }
+
+    public class AddToTripRequest
+    {
+        public int FacultyAccountId { get; set; }
+        public string Description { get; set; } = string.Empty;
+        public int? LocationId { get; set; }
     }
 
     public class RateTaskRequest

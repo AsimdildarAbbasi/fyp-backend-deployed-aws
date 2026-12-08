@@ -104,6 +104,7 @@ public class NotificationService
                 Title = "Office boy is going outside",
                 Message = $"{officeBoyName} is heading to {locationName} for: {description}",
                 TaskId = task.Id,
+                TripId = task.TripId,
                 OfficeBoyAccountId = task.OfficeBoyAccountId,
                 FloorId = floorIds.FirstOrDefault(),
                 LocationId = task.LocationId,
@@ -115,7 +116,34 @@ public class NotificationService
         await _context.SaveChangesAsync(cancellationToken);
     }
 
-    private static double HaversineDistanceMeters(double lat1, double lon1, double lat2, double lon2)
+    /// <summary>
+    /// Lets the office boy know that another faculty member added a task to the
+    /// trip he is already running. Only the office boy is notified - we do not
+    /// re-broadcast to every faculty on the floor.
+    /// </summary>
+    public async System.Threading.Tasks.Task NotifyOfficeBoyOfTripTaskAsync(
+        OBManagementAPI.Models.Task task,
+        string facultyName,
+        CancellationToken cancellationToken = default)
+    {
+        _context.Notifications.Add(new Notification
+        {
+            RecipientAccountId = task.OfficeBoyAccountId,
+            Type = "TripTaskAdded",
+            Title = "New task added to your trip",
+            Message = $"{facultyName} added: {task.Description}",
+            TaskId = task.Id,
+            TripId = task.TripId,
+            OfficeBoyAccountId = task.OfficeBoyAccountId,
+            LocationId = task.LocationId,
+            IsRead = false,
+            CreatedAt = DateTime.Now
+        });
+
+        await _context.SaveChangesAsync(cancellationToken);
+    }
+
+    public static double HaversineDistanceMeters(double lat1, double lon1, double lat2, double lon2)
     {
         const double earthRadiusMeters = 6371000;
         double dLat = ToRadians(lat2 - lat1);

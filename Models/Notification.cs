@@ -22,6 +22,8 @@ public partial class Notification
 
     public int? LocationId { get; set; }
 
+    public Guid? TripId { get; set; }
+
     public bool IsRead { get; set; }
 
     public DateTime CreatedAt { get; set; } = DateTime.Now;

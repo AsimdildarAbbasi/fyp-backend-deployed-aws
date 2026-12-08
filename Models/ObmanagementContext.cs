@@ -184,6 +184,8 @@ public partial class ObmanagementContext : DbContext
                 .HasColumnType("datetime");
 
             entity.Property(e => e.IsOutsideCampus).HasDefaultValue(false);
+            entity.Property(e => e.TripId);
+            entity.HasIndex(e => e.TripId);
             entity.Property(e => e.UpdatedAt).HasColumnType("datetime");
 
             entity.HasOne(d => d.FacultyAccount).WithMany(p => p.TaskFacultyAccounts)
@@ -315,6 +317,8 @@ public partial class ObmanagementContext : DbContext
             entity.Property(e => e.Type).HasMaxLength(50);
             entity.Property(e => e.Title).HasMaxLength(200);
             entity.Property(e => e.Message).HasMaxLength(500);
+            entity.Property(e => e.TripId);
+            entity.HasIndex(e => e.TripId);
             entity.Property(e => e.CreatedAt).HasColumnType("datetime");
 
             entity.HasOne(d => d.RecipientAccount).WithMany()

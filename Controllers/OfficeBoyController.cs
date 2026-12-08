@@ -55,6 +55,10 @@ namespace OBManagementAPI.Controllers
                     isGeofenceTask = t.GeofenceTaskDetail != null,
                     triggerType = t.GeofenceTaskDetail != null ? t.GeofenceTaskDetail.TriggerType : null,
                     isOutsideCampus = t.IsOutsideCampus,
+                    tripId = t.TripId,
+                    tripTaskCount = t.TripId == null
+                        ? 0
+                        : _context.Tasks.Count(x => x.TripId == t.TripId && x.Status != "Completed"),
                     updatedAt = t.UpdatedAt,
                     attachments = t.Attachments.Select(a => new
                     {

@@ -430,6 +430,9 @@ namespace OBManagementAPI.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
 
+                    b.Property<Guid?>("TripId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<string>("Type")
                         .IsRequired()
                         .HasMaxLength(50)
@@ -446,6 +449,8 @@ namespace OBManagementAPI.Migrations
                     b.HasIndex("RecipientAccountId");
 
                     b.HasIndex("TaskId");
+
+                    b.HasIndex("TripId");
 
                     b.ToTable("Notification", (string)null);
                 });
@@ -572,6 +577,9 @@ namespace OBManagementAPI.Migrations
                         .HasColumnType("datetime")
                         .HasDefaultValueSql("(getdate())");
 
+                    b.Property<Guid?>("TripId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<DateTime?>("UpdatedAt")
                         .HasColumnType("datetime");
 
@@ -588,6 +596,8 @@ namespace OBManagementAPI.Migrations
                     b.HasIndex("LocationId");
 
                     b.HasIndex("OfficeBoyAccountId");
+
+                    b.HasIndex("TripId");
 
                     b.ToTable("Task", (string)null);
                 });
