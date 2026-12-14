@@ -55,6 +55,8 @@ namespace OBManagementAPI.Controllers
                     isGeofenceTask = t.GeofenceTaskDetail != null,
                     triggerType = t.GeofenceTaskDetail != null ? t.GeofenceTaskDetail.TriggerType : null,
                     isOutsideCampus = t.IsOutsideCampus,
+                    destinationLatitude = t.DestinationLatitude,
+                    destinationLongitude = t.DestinationLongitude,
                     tripId = t.TripId,
                     tripTaskCount = t.TripId == null
                         ? 0

@@ -49,10 +49,12 @@ public class NotificationService
     /// <summary>
     /// Creates one notification per faculty member on the office boy's assigned floors.
     /// Duplicate notifications for the same task and recipient are skipped.
+    /// isOutsideBuilding is kept for clarity (manual report flow passes true).
     /// </summary>
     public async System.Threading.Tasks.Task NotifyFloorFacultyOfOutsideTaskAsync(
         OBManagementAPI.Models.Task task,
         string taskDescription,
+        bool isOutsideBuilding = false,
         CancellationToken cancellationToken = default)
     {
         if (!task.IsOutsideCampus)
@@ -76,8 +78,11 @@ public class NotificationService
         if (facultyIds.Count == 0)
             return;
 
+        // Avoid duplicate notifications. For trip tasks, one notification per trip+recipient is enough.
         var alreadyNotified = await _context.Notifications
-            .Where(n => n.TaskId == task.Id)
+            .Where(n => n.RecipientAccountId != 0 &&
+                        ((task.TripId != null && n.TripId == task.TripId && n.Type == "OutsideCampusTask") ||
+                         (n.TaskId == task.Id)))
             .Select(n => n.RecipientAccountId)
             .ToListAsync(cancellationToken);
 

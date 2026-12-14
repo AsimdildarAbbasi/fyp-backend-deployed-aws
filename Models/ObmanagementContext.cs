@@ -186,6 +186,8 @@ public partial class ObmanagementContext : DbContext
             entity.Property(e => e.IsOutsideCampus).HasDefaultValue(false);
             entity.Property(e => e.TripId);
             entity.HasIndex(e => e.TripId);
+            entity.Property(e => e.DestinationLatitude).HasColumnType("float");
+            entity.Property(e => e.DestinationLongitude).HasColumnType("float");
             entity.Property(e => e.UpdatedAt).HasColumnType("datetime");
 
             entity.HasOne(d => d.FacultyAccount).WithMany(p => p.TaskFacultyAccounts)
