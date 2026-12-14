@@ -182,6 +182,24 @@ namespace OBManagementAPI.Controllers
 
             return Ok(new { message = "All notifications marked as read", count = notifications.Count });
         }
+
+        // DELETE api/notifications/clear/{accountId}
+        // PURPOSE: Remove notifications for this account (used by "Clear all" in UI).
+        [HttpDelete("clear/{accountId}")]
+        public async Task<IActionResult> ClearAll(int accountId)
+        {
+            var notifications = await _context.Notifications
+                .Where(n => n.RecipientAccountId == accountId)
+                .ToListAsync();
+
+            if (notifications.Count == 0)
+                return Ok(new { message = "No notifications to clear", count = 0 });
+
+            _context.Notifications.RemoveRange(notifications);
+            await _context.SaveChangesAsync();
+
+            return Ok(new { message = "Notifications cleared", count = notifications.Count });
+        }
     }
 
     public class MarkNotificationReadRequest

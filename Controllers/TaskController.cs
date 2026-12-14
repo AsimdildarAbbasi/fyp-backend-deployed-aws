@@ -166,8 +166,9 @@ namespace OBManagementAPI.Controllers
             _context.Tasks.Add(task);
             await _context.SaveChangesAsync();
 
-            await _notificationService.NotifyFloorFacultyOfOutsideTaskAsync(
-                task, request.Description ?? string.Empty);
+            // NOTE: outside Now/Later tasks no longer notify faculty on creation.
+            // Faculty is notified when office boy manually reports he is outside
+            // the university building (see ReportOutsideBuilding endpoint).
 
             return Ok(new
             {
@@ -246,9 +247,36 @@ namespace OBManagementAPI.Controllers
                 await _context.SaveChangesAsync();
             }
 
+            // Destination for the new task: keep original location by default,
+            // or use exact map point picked by faculty (must be within 100m).
             int locationId = anchor.LocationId;
-            if (request.LocationId.HasValue && request.LocationId.Value > 0)
+            double? destLat = null;
+            double? destLng = null;
+            var nearbyRadiusMeters = _configuration.GetValue<int?>("Trip:NearbyRadiusMeters") ?? 100;
+
+            if (request.Latitude.HasValue || request.Longitude.HasValue)
             {
+                if (!request.Latitude.HasValue || !request.Longitude.HasValue)
+                    return BadRequest(new { message = "Latitude and Longitude are required together" });
+
+                if (anchor.Location?.Latitude == null || anchor.Location.Longitude == null)
+                    return BadRequest(new { message = "Original trip location has no coordinates" });
+
+                var distanceMeters = NotificationService.HaversineDistanceMeters(
+                    anchor.Location.Latitude.Value,
+                    anchor.Location.Longitude.Value,
+                    request.Latitude.Value,
+                    request.Longitude.Value);
+
+                if (distanceMeters > nearbyRadiusMeters)
+                    return BadRequest(new { message = $"Selected location is more than {nearbyRadiusMeters} meters away from original location" });
+
+                destLat = request.Latitude.Value;
+                destLng = request.Longitude.Value;
+            }
+            else if (request.LocationId.HasValue && request.LocationId.Value > 0)
+            {
+                // Compatibility path: allow existing saved location, also within 100m.
                 var chosenLocation = await _context.Locations
                     .AsNoTracking()
                     .FirstOrDefaultAsync(l => l.Id == request.LocationId.Value);
@@ -256,11 +284,9 @@ namespace OBManagementAPI.Controllers
                 if (chosenLocation == null)
                     return BadRequest(new { message = "Location not found" });
 
-                if (anchor.Location != null &&
-                    anchor.Location.Latitude.HasValue && anchor.Location.Longitude.HasValue &&
+                if (anchor.Location?.Latitude != null && anchor.Location.Longitude != null &&
                     chosenLocation.Latitude.HasValue && chosenLocation.Longitude.HasValue)
                 {
-                    var nearbyRadiusMeters = _configuration.GetValue<int?>("Trip:NearbyRadiusMeters") ?? 2000;
                     var distanceMeters = NotificationService.HaversineDistanceMeters(
                         anchor.Location.Latitude.Value,
                         anchor.Location.Longitude.Value,
@@ -268,7 +294,7 @@ namespace OBManagementAPI.Controllers
                         chosenLocation.Longitude.Value);
 
                     if (distanceMeters > nearbyRadiusMeters)
-                        return BadRequest(new { message = "Selected location is not near the trip location" });
+                        return BadRequest(new { message = $"Selected location is more than {nearbyRadiusMeters} meters away from original location" });
                 }
 
                 locationId = chosenLocation.Id;
@@ -285,7 +311,9 @@ namespace OBManagementAPI.Controllers
                 ScheduledAt = anchor.ScheduledAt,
                 IsOutsideCampus = true,
                 TripId = tripId,
-                Status = "Pending"
+                Status = "Pending",
+                DestinationLatitude = destLat,
+                DestinationLongitude = destLng
             };
 
             _context.Tasks.Add(addedTask);
@@ -300,7 +328,78 @@ namespace OBManagementAPI.Controllers
                 taskId = addedTask.Id,
                 tripId,
                 locationId,
+                latitude = addedTask.DestinationLatitude,
+                longitude = addedTask.DestinationLongitude,
                 status = addedTask.Status
+            });
+        }
+
+        public class ReportOutsideBuildingRequest
+        {
+            public int OfficeBoyAccountId { get; set; }
+            public double Latitude { get; set; }
+            public double Longitude { get; set; }
+        }
+
+        // POST api/tasks/{id}/report-outside-building
+        // PURPOSE: Manual/demo flow. Office boy opens map, clicks a point outside the
+        // small BIIT building geofence, and we notify same-floor faculty for this trip.
+        [HttpPost("{id}/report-outside-building")]
+        public async Task<IActionResult> ReportOutsideBuilding(int id, [FromBody] ReportOutsideBuildingRequest request)
+        {
+            var task = await _context.Tasks
+                .Include(t => t.GeofenceTaskDetail)
+                .FirstOrDefaultAsync(t => t.Id == id);
+
+            if (task == null)
+                return NotFound(new { message = "Task not found" });
+
+            if (task.OfficeBoyAccountId != request.OfficeBoyAccountId)
+                return BadRequest(new { message = "This task does not belong to this office boy" });
+
+            if (!task.IsOutsideCampus || task.GeofenceTaskDetail != null)
+                return BadRequest(new { message = "This action is only for outside Now/Later tasks" });
+
+            if (task.Status == "Completed")
+                return BadRequest(new { message = "Task is already completed" });
+
+            // Use existing BIIT geofence as the "building" geofence (small radius).
+            var campusName = _configuration["CampusGeofence:Name"] ?? "BIIT Campus";
+            var campus = await _context.Geofences
+                .AsNoTracking()
+                .FirstOrDefaultAsync(g => g.IsActive && g.Name == campusName);
+
+            if (campus == null)
+                return BadRequest(new { message = "Building geofence not found" });
+
+            var distance = NotificationService.HaversineDistanceMeters(
+                request.Latitude, request.Longitude,
+                campus.CenterLatitude, campus.CenterLongitude);
+
+            var isOutsideBuilding = distance > campus.RadiusMeters;
+            if (!isOutsideBuilding)
+            {
+                return Ok(new
+                {
+                    notified = false,
+                    isOutsideBuilding = false,
+                    distanceMeters = Math.Round(distance, 2),
+                    radiusMeters = campus.RadiusMeters,
+                    message = "Point is inside building geofence. Click outside the building to notify faculty."
+                });
+            }
+
+            // Notify same-floor faculty once (NotificationService skips duplicates by TaskId+Recipient).
+            await _notificationService.NotifyFloorFacultyOfOutsideTaskAsync(
+                task, task.Description ?? string.Empty, isOutsideBuilding: true);
+
+            return Ok(new
+            {
+                notified = true,
+                isOutsideBuilding = true,
+                distanceMeters = Math.Round(distance, 2),
+                radiusMeters = campus.RadiusMeters,
+                message = "Office boy is outside building. Faculty notified."
             });
         }
 
@@ -772,7 +871,11 @@ public async Task<IActionResult> CreateLocation([FromBody] CreateLocationDto dto
     {
         public int FacultyAccountId { get; set; }
         public string Description { get; set; } = string.Empty;
+        // Optional: pick an existing saved location (kept for compatibility).
         public int? LocationId { get; set; }
+        // New: faculty picks exact point on map (within 100m of original trip location).
+        public double? Latitude { get; set; }
+        public double? Longitude { get; set; }
     }
 
     public class RateTaskRequest

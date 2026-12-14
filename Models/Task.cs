@@ -36,6 +36,10 @@ public partial class Task
     // All tasks created for the same outside trip share this id.
     public Guid? TripId { get; set; }
 
+    // Optional exact destination picked on map for outside-trip added tasks (within 100m rule).
+    public double? DestinationLatitude { get; set; }
+    public double? DestinationLongitude { get; set; }
+
     public DateTime? UpdatedAt { get; set; }
 
     public int? UpdatedByAccountId { get; set; }

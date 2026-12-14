@@ -2,5 +2,9 @@ bin/
 obj/
 .vs/
 .git/
-Dockerfile
+out/
+.env
+*.user
+README.md
+.dockerignore
 docker-compose.yml
